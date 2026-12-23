@@ -46,9 +46,9 @@ on:
         default: false
 
       ipa_url:
-        description: "URL to the decrypted IPA file"
+        description: "URL to the decrypted IPA file (leave empty to auto-fetch latest IPA from iqang/yt-ipa-private)"
         default: ""
-        required: true
+        required: false
         type: string
 
       tweak_version:
@@ -129,8 +129,26 @@ jobs:
           fi
 
       - name: Download and validate IPA
+        env:
+          IPA_REPO: ${{ vars.BASE_IPA_REPO || 'iqang/yt-ipa-private' }}
+          GH_TOKEN: ${{ secrets.BASE_IPA_TOKEN }}
         run: |
-          wget "${{ inputs.ipa_url }}" --no-verbose --tries=3 --retry-connrefused -O youtube.ipa
+          if [ -n "${{ inputs.ipa_url }}" ]; then
+            wget "${{ inputs.ipa_url }}" --no-verbose --tries=3 --retry-connrefused -O youtube.ipa
+          else
+            if [ -z "$GH_TOKEN" ]; then
+              echo "::error::Please provide ipa_url or configure the BASE_IPA_TOKEN repository secret."
+              exit 1
+            fi
+            IPA_INFO=$(gh api "repos/${IPA_REPO}/releases?per_page=15" | python3 -c 'import json, sys; print(next((r["tag_name"] + "\t" + a["name"] for r in json.load(sys.stdin) if not r.get("draft") for a in r.get("assets", []) if a.get("name", "").lower().endswith(".ipa")), ""))')
+            IFS=$'\t' read -r TAG ASSET_NAME <<< "$IPA_INFO"
+            if [ -z "$TAG" ] || [ -z "$ASSET_NAME" ]; then
+              echo "::error::No .ipa asset found in non-draft releases of ${IPA_REPO}."
+              exit 1
+            fi
+            echo "Downloading ${ASSET_NAME} from ${IPA_REPO} (${TAG})..."
+            gh release download "$TAG" -R "$IPA_REPO" --pattern "$ASSET_NAME" --output youtube.ipa
+          fi
           file_type=$(file --mime-type -b youtube.ipa)
           if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
             echo "::error::Validation failed: The downloaded file is not a valid IPA. Detected type: $file_type."
